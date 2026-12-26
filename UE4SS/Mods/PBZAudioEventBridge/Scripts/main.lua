@@ -27,6 +27,10 @@ if not Bridge then
     print('[PBZAudioEventBridge] inactive: '..tostring(reason)..'\n')
     return
 end
+local function idleNotifyPath()
+    local p=Bridge.adapter and Bridge.adapter.idleNotify
+    if type(p)=='string' and p:match('^/Game/[%w_/]+%.[%w_]+:Received_Notify$') then return p end
+end
 -- WorldLife19: generated local copy, no dependency on another mod's VM or load order.
 local Life=(function(tag)
  local L={epoch=0}
@@ -118,10 +122,26 @@ local function emit(kind, key, msg)
     seen[kind..':'..key]=true; count=count+1
     print('[PBZAudioEventBridge] '..kind..' '..msg..'\n')
 end
-local function protect(f)
+local R1
+local function protect(f,metric)
     return function(...)
         if Life.blocked() then return end
+        local before
+        if metric then
+            if metric=='watch' then R1.n=R1.n+1;R1.scanned=false end
+            before=R1.begin()
+        end
         local ok,e=pcall(f,...)
+        if metric then
+            R1.finish(metric,before)
+            if metric=='watch' then
+                local started=R1.begin()
+                local good,why=pcall(R1.dispatch)
+                R1.finish('dispatch',started)
+                if not good then emit('R1_DISPATCH_ERROR',tostring(why),tostring(why)) end
+                R1.report()
+            end
+        end
         if not ok then emit('ERROR',tostring(e),tostring(e)) end
         -- A return may override a UFunction return value; deliberately never return it.
     end
@@ -295,14 +315,20 @@ local routeTableColumns={
 }
 local tableRoutes, tableAuthoritative, nextTableRead=nil,false,0
 local additionalUltimatePhases={NormalEnd=true,ExecutionTimeline=true,GrabSuccess=true,GrabSuccess_NonMeat=true}
-local function loadRouteRows()
+-- VoiceRouteR4: only one synchronous package request per VM. The game may
+-- still bring in the table later; never retain the UObject or its library.
+local routeLoadTried=false
+local function loadRouteRows(epoch)
     local tableAsset=StaticFindObject(routeTablePath)
-    if not valid(tableAsset) and type(LoadAsset)=='function' then
+    if not valid(tableAsset) and not routeLoadTried and type(LoadAsset)=='function' then
+        routeLoadTried=true
+        trace('PackVoiceTable','initial-load','VoiceRouteR4')
         tableAsset=LoadAsset(routeTablePath)
+        if epoch~=Life.epoch then return nil,false,'map-changed' end
         if not valid(tableAsset) then tableAsset=StaticFindObject(routeTablePath) end
     end
-    local api=StaticFindObject(routeTableClass)
     if not valid(tableAsset) then return nil,false,'table-object-missing' end
+    local api=StaticFindObject(routeTableClass)
     if not valid(api) then return nil,false,'table-library-missing' end
     if objpath(tableAsset)~=routeTablePath or objpath(tableAsset:GetClass())~='/Script/Engine.DataTable' then
         return nil,false,'table-identity-mismatch '..tostring(objpath(tableAsset))
@@ -354,21 +380,128 @@ local function loadCookedMirror()
     end
     return mirrorRoutes
 end
-local function resolveTableRoute(class)
+local function refreshRouteTable()
     if not tableRoutes and os.time()>=nextTableRead then
+        if Life.blocked() then return false end
+        local epoch=Life.epoch
         nextTableRead=os.time()+8
-        local ok,r,auth,why=pcall(loadRouteRows)
+        local started=R1.begin()
+        local ok,r,auth,why=pcall(loadRouteRows,epoch)
+        R1.finish('route',started)
+        if epoch~=Life.epoch then return false end
         if ok then tableRoutes,tableAuthoritative=r,auth==true end
         if not tableRoutes then
             trace('PackVoiceTable','runtime-read-failed',ok and (why or 'unknown') or tostring(r):sub(1,192))
             if not loadCookedMirror() then trace('PackVoiceTable','built-in-fallback','no cooked mirror') end
         end
     end
+end
+local function resolveTableRoute(class)
+    -- A cold action may precede maintenance; preserve its first read.
+    if not tableRoutes and refreshRouteTable()==false then return nil,true end
     if tableAuthoritative then return tableRoutes[class],true end
     local fromTable=tableRoutes and tableRoutes[class]
     local mirror=loadCookedMirror()
     return fromTable or (mirror and mirror[class]),mirror~=nil
 end
+-- VoicePerfR1. Discovery only; never hold a selection, a profile or a voice permission.
+R1={n=0,normal=type(LoopInGameThreadWithDelay)=='function'}
+do
+    local windows={}
+    local start=os.time()
+    local cpu=os.clock
+    function R1.begin() return cpu and cpu() end
+    function R1.finish(k,t)
+        if not t then return end
+        local ms=math.max(0,(cpu()-t)*1000)
+        local v=windows[k]
+        if not v then v={n=0,sum=0,max=0};windows[k]=v end
+        local b=math.min(401,math.ceil(ms*4))
+        v[b]=(v[b] or 0)+1;v.n=v.n+1;v.sum=v.sum+ms;v.max=math.max(v.max,ms)
+    end
+    function R1.report()
+        local stamp=os.time()
+        if stamp<start then start=stamp end
+        if stamp-start<60 then return end
+        local line={'[PBZAudioEventBridge] VoicePerfR2 '..(stamp-start)..'s n/avg/p95/p99/max(ms)'}
+        line[#line+1]=('notify=%s uiSeen=%s round=%d'):format(tostring(R1.listening),tostring(R1.hasUI),R1.round)
+        line[#line+1]=('epoch=%d swMiss=%d swBound=%d'):format(Life.epoch,R1.swMiss or 0,R1.swBound or 0)
+        R1.swMiss,R1.swBound=0,0
+        -- switch is a subset of hook; dispatch includes scheduled probes, not watch.
+        for _,k in ipairs({'ui','hook','idle','watch','maint','fast','switch','hint','dispatch','route'}) do
+            local v=windows[k]
+            if v then
+                local function pct(p)
+                    local seen=0
+                    for i=0,400 do
+                        seen=seen+(v[i] or 0)
+                        if seen>=v.n*p then return ('%.2f'):format(i/4) end
+                    end
+                    return '>100'
+                end
+                line[#line+1]=('%s=%d/%.3f/%s/%s/%.3f'):format(k,v.n,v.sum/v.n,pct(.95),pct(.99),v.max)
+            end
+        end
+        windows={};start=stamp
+        print(table.concat(line,' ')..'\n')
+    end
+    local function reset()
+        -- Release pending work and allow immediate late-table discovery after travel.
+        R1.warmRoute=nil;nextTableRead=0
+        R1.list=nil;R1.owner=nil;R1.due=0;R1.hasUI=false
+        R1.uiDirty=true;R1.wake=false;R1.idleWake=false
+        R1.round=0;R1.cursor=0;R1.schedule={};R1.cold=true;R1.defer=false;R1.nextAt=0
+    end
+    reset()
+    Life.onDrop(reset)
+    local function subscribe(path,f)
+        if type(NotifyOnNewObject)~='function' then return false end
+        local ok,r=pcall(NotifyOnNewObject,path,f)
+        return ok and r~=false
+    end
+    -- Notifications may arrive before initialization. Only signal; discover on the game thread.
+    R1.subscribe=subscribe
+    function R1.changed()
+        R1.uiDirty=true;R1.wake=true
+    end
+    function R1.listen(uiPath)
+        R1.listening=subscribe(uiPath,R1.changed)
+        R1.managerNotify=subscribe(VOICE_MANAGER,R1.changed)
+        local function idle() R1.idleWake=true end
+        R1.exitNotify=subscribe('/Game/Mods/PBZCharacterTemplate/Core/BP/Characters/BP_PBZ_CharacterIdleManager.BP_PBZ_CharacterIdleManager_C',idle)
+        local path=idleNotifyPath(); R1.voiceNotify=path and subscribe(path:match('^(.-):'),idle) or false
+    end
+    function R1.controllers(pl,passive)
+        if Life.blocked() or not valid(pl) then return end
+        local id=pl:GetAddress()
+        local list=R1.list
+        if R1.normal and not R1.uiDirty and list and R1.owner==id and R1.n<R1.due
+           and (R1.listening or (passive and #list==0)) then
+            local ok=true
+            for _,c in ipairs(list) do
+                local good,live=pcall(valid,c)
+                if not good or not live then ok=false;break end
+            end
+            if ok then return list end
+        end
+        -- Missing notifications: never rely on a cached positive or an event-time miss.
+        R1.uiDirty=false;R1.list=nil
+        local before=R1.begin()
+        local found=FindAllOf('BP_ModUIController_C') or {}
+        R1.finish('ui',before)
+        if passive then R1.scanned=true end
+        local seen=#found>0
+        if seen and not R1.hasUI then R1.wake=true;R1.idleWake=true end
+        R1.hasUI=seen;R1.owner=id
+        if #found<=16 then
+            R1.list=found
+            R1.due=R1.n+((not seen and R1.round<5) and 2 or 15)
+        end
+        return found
+    end
+end
+
+
 local CombatVoice={}
 do
     local BROADCAST='/MagCombatAbilities/Event/BPL_GameplayEventUtils.BPL_GameplayEventUtils_C:Broadcast Gameplay Event'
@@ -405,6 +538,7 @@ do
         local w=pl:GetWorld()
         if not valid(w) then return nil end
         if not same(current.world,w) or not same(current.pawn,pl) or t<clock then
+            R1.uiDirty=true
             if valid(current.audio) then pcall(function() current.audio:Stop() end) end
             if current.previewUntil and CombatVoice.previewStop then CombatVoice.previewStop() end
             releaseVoiceLease('world-or-pawn-changed')
@@ -543,7 +677,8 @@ do
         local pc=c:GetPropertyValue('Player')
         return valid(pc) and same(pc:K2_GetPawn(),pl) and valid(c:GetPropertyValue('Host'))
     end
-    local activeVoice=Bridge.selectVoice(isController,valid)
+    R1.listen(CONTROLLER)
+    local activeVoice=Bridge.selectVoice(isController,valid,R1.controllers)
     -- This candidate never auto-selects Pack: the actual UI selection opts in.
     function CombatVoice.dropVoicePending(s)
         pending={}
@@ -553,6 +688,7 @@ do
         s.attackReceipts={};s.cooldown={};s.globalUntil=nil;s.lastRest=nil
     end
     function CombatVoice.noteManual(ctx)
+        R1.changed()
         CombatVoice.disarmNativeHurt()
         local c=safeObject(ctx)
         if not isController(c,pawn()) then return end
@@ -563,12 +699,29 @@ do
         CombatVoice.dropVoicePending(current)
         current.bridgeOwner=nil
     end
+    -- VoiceLevel26: read only the event's existing controller. No additional polling or stored world references.
+    local function characterGain(controller)
+        if not controller then return 100 end
+        local ok,level,muted=pcall(function()
+            return controller:GetPropertyValue('CharacterVoiceVolume'),controller:GetPropertyValue('CharacterVoiceMuted')
+        end)
+        if not ok then return 100 end
+        if muted==true then return 0 end
+        if type(level)~='number' or level~=level or level<0 or level>100 then return 100 end
+        return math.floor(level+.5)
+    end
+    local function characterKey(key,controller)
+        if key=='STOP' then return key end
+        local gain=characterGain(controller)
+        if gain==100 then return key end
+        return 'v:'..gain..':'..key
+    end
     local previewFile,readSmall,previewRequest=Bridge.player()
     -- One player, one owner. Failed writes cannot take ownership.
     CombatVoice.publish=previewRequest
-    previewRequest=function(key)
+    previewRequest=function(key,ctl)
         if type(key)~='string' or key=='' then return nil,'no clip' end
-        local token,seq=CombatVoice.publish(key)
+        local token,seq=CombatVoice.publish(characterKey(key,ctl))
         if token then CombatVoice.idleLease=nil end
         return token,seq
     end
@@ -650,14 +803,14 @@ do
                 return false,'player-busy'
             end
         end
-        local selectedId=activeVoice(pl)
+        local selectedId,voiceCtl=activeVoice(pl)
         if not Bridge.isAdapter(selectedId) then return false,'inactive-voice' end
         local playedKey,selection=Bridge.resolve(selectedId,route,path,fixedSlot)
         if not playedKey then return false,'asset-unmapped' end
         if not CombatVoice.rollR13DirectVoice(s,pl,event,reason) then
             return false,'probability'
         end
-        local token,seq=previewRequest(playedKey)
+        local token,seq=previewRequest(playedKey,voiceCtl)
         if not token then return false,seq end
         local duration=event=='Attack' and .75 or (event=='Healed' and 2.22 or (event=='Death' and 2.313 or (event=='CombatEntered' and 2.206 or (event=='CombatVictory' and 2.134 or (event=='ChestOpened' and 2.082 or 1.08)))))
         if event=='EnemyNearby' then duration=fixedSlot=='02' and 3.04 or 1.184 end
@@ -861,7 +1014,7 @@ do
         if valid(s.audio) then s.audio:Stop();s.audio=nil end
         -- Spawn a managed one-shot in the local player's game world. Do not use
         -- the manager's editor-created persistent component for this test path.
-        local h=H.GetGameplayStatics():SpawnSound2D(pl,sound,VoiceSettings.Volume,1,0,nil,false,true)
+        local h=H.GetGameplayStatics():SpawnSound2D(pl,sound,VoiceSettings.Volume*characterGain(controller)/100,1,0,nil,false,true)
         if not valid(h) then
             trace('CombatVoice','spawn-no-audio-handle',event)
             if not previewStart(s,pl,t,event,sound) then return end
@@ -1026,9 +1179,7 @@ do
         end
     end
 
-    -- ChiRen stance diagnosis only. Never changes a timeline, event or return value.
-
-    -- Dedicated read-only sampling; no changes to playback, Wwise or input.
+    -- Stance windows drive LieZhan E/F. Keep delivery guards and budgets.
     CombatVoice.stanceProbe=protect(function(via,ab,pl,class,tag,t)
         if (CombatVoice.stanceProbeCount or 0)>=24 then return end
         local path='/PBZCombatAsset/ActorData/Players/Hun/Abilities/LongBlade/'
@@ -1054,11 +1205,14 @@ do
         CombatVoice.liePlay(old,pl,'E')
         print(('[PBZAudioEventBridge] LIEZHAN_SAMPLE cast=%d E-projectile-commit\n'):format(old.id))
     end)
-    CombatVoice.sampleStanceMontage=protect(function()
+    local sampleActive=protect(function()
         if current.hurtQueue then
             local pl=pawn()
             local s,t=gameplayState(pl)
-            if s and s.hurtQueue then
+            -- While game time is frozen, the 75 ms merge deadline cannot advance.
+            -- Never suppress the regular health/death watcher or the stance branch.
+            if s and s.hurtQueue and s.hurtQueue.fastAt~=t then
+                s.hurtQueue.fastAt=t
                 local vid,_,profile=activeVoice(pl)
                 local attr=exactAttribute(pl)
                 local hp=valid(attr) and readField(attr,'Health')
@@ -1124,6 +1278,12 @@ do
         end
     end)
 
+    function CombatVoice.sampleStanceMontage()
+        if not current.hurtQueue and not CombatVoice.stanceProbeWindow then return end
+        local before=R1.begin()
+        sampleActive()
+        R1.finish('fast',before)
+    end
     CombatVoice.chiRenDiag=protect(function(via,ab,tl,tag)
         if (CombatVoice.chiRenN or 0)>=120 or not valid(ab) then return end
         local class=objpath(ab:GetClass()) or ''
@@ -1135,7 +1295,6 @@ do
         if not valid(pl) or not same(ab:GetAvatarActorFromActorInfo(),pl) then return end
         local t=now(pl)
         if not t then return end
-        local owns=valid(tl) and same(tl:GetOuter(),ab)
         local phase=valid(tl) and ((objpath(tl) or ''):match('[:%.]([^:%.]+)$') or '?') or '-'
         if via=='broadcast' and tag=='GameplayEvent.Ability.LaunchProjectile' then
             local x=CombatVoice.stanceProbeWindow
@@ -1147,20 +1306,7 @@ do
            (via=='direct' or via=='task') and phase=='Main' then
             CombatVoice.lieArm(w,pl,'E',ab,tl)
         end
-        local v,match
-        if valid(tl) and objpath(tl:GetClass())==TIMELINE_CLASS then
-            local ok,rows,why=pcall(selectLiveVoiceActions,tl,nil,true)
-            match=ok and why or 'read-failed'
-            if ok and rows then
-                v={}
-                for _,r in ipairs(rows) do v[#v+1]=(objpath(r.action) or '?')..'='..(objpath(r.original) or '?') end
-            end
-        end
-        local seq=(CombatVoice.chiRenN or 0)+1
-        CombatVoice.chiRenN=seq
-        CombatVoice.chiRenLast={pawn=pl,world=pl:GetWorld(),at=t,class=class,seq=seq}
-        print(('[PBZAudioEventBridge] CHIREN_STANCE n=%d via=%s class=%s phase=%s owned=%s tag=%s vo=%s\n')
-            :format(seq,via,class,phase,tostring(owns),tag or '-',v and table.concat(v,',') or (match or '-')))
+        CombatVoice.chiRenN=(CombatVoice.chiRenN or 0)+1
     end)
     CombatVoice.stanceGameplayEvent=protect(function(target,tagRef)
         local x=CombatVoice.stanceProbeWindow
@@ -1175,17 +1321,6 @@ do
         print(('[PBZAudioEventBridge] LIEZHAN_GAMEPLAY cast=%s dt=%.3f tag=%s\n')
             :format(x.id or 'pre',t-(x.cast or x.start),tag))
     end)
-    CombatVoice.chiRenPost=protect(function(path,owner,via,source)
-        local x=CombatVoice.chiRenLast
-        if not x or (CombatVoice.chiRenPosts or 0)>=96 or not same(owner,x.pawn) or
-            not same(owner:GetWorld(),x.world) then return end
-        local t=now(owner)
-        if not t or t<x.at or t-x.at>2 then return end
-        CombatVoice.chiRenPosts=(CombatVoice.chiRenPosts or 0)+1
-        print(('[PBZAudioEventBridge] CHIREN_STANCE_VO near=%d dt=%.3f via=%s event=%s action=%s\n')
-            :format(x.seq,t-x.at,via,path,source or '-'))
-    end)
-
     function CombatVoice.isShaqiCommitTag(tag)
         return tag==HEAVY_TAG or tag=='GameplayEvent.Ability.Action.Activate.HeavyAttack.Unreinforced'
     end
@@ -1372,7 +1507,8 @@ do
         local combo=s.shaCombo
         if not combo or not same(combo.ability,ab) or not shaOwned(tl,ab) then return end
         if t-combo.time>1.5 then s.shaCombo=nil;return end
-        if phase~='Main' and phase~='Exit' then return end
+        local fan=phase=='Summon_TieSan' and objpath(ab:GetClass())=='/PBZCombatAsset/ActorData/Players/Hun/Abilities/ZiMingJian/New/GA_Hun_ZiMingJian_New_DB.GA_Hun_ZiMingJian_New_DB_C'
+        if not fan and phase~='Main' and phase~='Exit' then return end
         if not combo.debitBacked and ((phase=='Main' and readAbilityActive(ab)~=true) or
            (phase=='Exit' and not combo.mainConfirmed)) then
             trace('ShaqiCombo','unpaid-wait-active-main',source);return
@@ -1386,6 +1522,11 @@ do
         local id=ab:GetAddress()
         local existing=attackLeases[id]
         local edits,why=selectLiveVoiceActions(tl,nil,true)
+        if fan then
+            local key='sfx_combat_vo_hun_execute_attack_heavy'
+            if not edits or #edits~=1 or (objpath(edits[1].action) or ''):match('[^.:]+$')~='GAA_PlaySound_Opt_C_0'
+                or audioPath(edits[1].original)~=VOICE_BRANCH..key..'.'..key then return end
+        end
         if edits then
             local active=readAbilityActive(ab)
             local count=0;for _ in pairs(attackLeases) do count=count+1 end
@@ -1416,6 +1557,21 @@ do
         -- Resolve the invoking ability's own Main here, not only at the native timeline hook.
         local path=objpath(ab)
         if not path then return end
+        -- ZiE25: preflight only the private fan VO; Main remains the sole playback path.
+        if objpath(ab:GetClass())=='/PBZCombatAsset/ActorData/Players/Hun/Abilities/ZiMingJian/New/GA_Hun_ZiMingJian_New_DB.GA_Hun_ZiMingJian_New_DB_C' then
+            local function fan(tl)
+                if shaOwned(tl,ab) and shaPhase(tl)=='Summon_TieSan' then
+                    handleShaqi(s,pl,t,ab,tl,'Summon_TieSan','instance-fan')
+                end
+            end
+            for _,suffix in ipairs({'.Summon_TieSan',':Summon_TieSan'}) do
+                pcall(function() fan(StaticFindObject(path..suffix)) end)
+            end
+            pcall(function()
+                local list=ab:GetPropertyValue('AbilityTimelines')
+                if list and #list<=64 then for i=1,#list do fan(list[i]) end end
+            end)
+        end
         local candidates={}
         local function offer(tl)
             if shaOwned(tl,ab) and shaPhase(tl)=='Main' then candidates[tl:GetAddress()]=tl end
@@ -1695,113 +1851,7 @@ do
             playPackEvent(s,pl,t,'Attack',profile,nil,sound)
         end
     end
-    CombatVoice.exploreHookClass='/PBZCombatAsset/ActorData/Players/Hun/Abilities/ShachiAbility/ShachiHook/GA_Hun_ShachiHook_HookMove.GA_Hun_ShachiHook_HookMove_C'
-    CombatVoice.exploreHookVoice=VOICE_BRANCH..'sfx_combat_vo_hun_biqi_01_duancu.sfx_combat_vo_hun_biqi_01_duancu'
-    CombatVoice.exploreHookTrace=0
-    function CombatVoice.exploreTrace(kind,detail)
-        if CombatVoice.exploreHookTrace>=72 then return end
-        CombatVoice.exploreHookTrace=CombatVoice.exploreHookTrace+1
-        print(('[PBZAudioEventBridge] EXPLORE_HOOK_TRACE n=%d %s %s\n'):format(CombatVoice.exploreHookTrace,kind,detail))
-    end
-    CombatVoice.exploreActivate=protect(function(ctx)
-        local ab,pl=safeObject(ctx),pawn()
-        if not valid(ab) or not same(ab:GetAvatarActorFromActorInfo(),pl) or not Bridge.isAdapter(activeVoice(pl)) then return end
-        if objpath(ab:GetClass())==CombatVoice.exploreHookClass then CombatVoice.exploreTrace('activate','local HookMove') end
-    end)
-    CombatVoice.exploreTimeline=protect(function(ab,tl)
-        if CombatVoice.exploreHookTrace>=72 then return end
-        local class=objpath(ab:GetClass())
-        local key=(class or ''):lower()
-        if not key:find('shachihook',1,true) and not key:find('hookmove',1,true) and not key:find('grappl',1,true) then return end
-        local pl=pawn()
-        if not same(ab:GetAvatarActorFromActorInfo(),pl) then return end
-        local voiceId,_,profile=activeVoice(pl)
-        if not Bridge.isAdapter(voiceId) then return end
-        local label=objpath(tl) or '?'
-        local phase=label:match('[:%.]([^:%.]+)$') or '?'
-        local own=same(tl:GetOuter(),ab)
-        local tlClass=objpath(tl:GetClass()) or '?'
-        local stock='not-checked'
-        if class==CombatVoice.exploreHookClass and phase=='Main' and tlClass==TIMELINE_CLASS then
-            local expected=CombatVoice.shadowVoice[key].Main.events
-            local _,cause=selectLiveVoiceActions(tl,expected,true)
-            stock=cause
-        end
-        CombatVoice.exploreTrace('timeline',('class=%s phase=%s timeline=%s owned=%s active=%s profile=%s stock=%s')
-            :format(class,phase,tlClass,tostring(own),tostring(readAbilityActive(ab)),tostring(valid(profile)),stock))
-    end)
-    CombatVoice.explorePost=protect(function(p,emitterRef,component,entry)
-        if p~=CombatVoice.exploreHookVoice or CombatVoice.exploreHookTrace>=72 then return end
-        local emitter,pl=safeObject(emitterRef),pawn()
-        if not valid(emitter) or not valid(pl) or not Bridge.isAdapter(activeVoice(pl)) then return end
-        local owner=component and emitter:GetOwner() or emitter
-        local relation=same(owner,pl) and 'pawn' or nil
-        if not relation and valid(owner) then
-            local ok,parent=pcall(function() return owner:GetOwner() end)
-            if ok and same(parent,pl) then relation='owned-actor' end
-        end
-        if relation then CombatVoice.exploreTrace('voice-post',entry..' '..relation..' '..p) end
-    end)
-    CombatVoice.hunVoiceSamples=0
-    CombatVoice.observeLocalHunVoice=protect(function(path,emitterRef,component,entry,source)
-        if not path or path:sub(1,#VOICE_BRANCH)~=VOICE_BRANCH then return end
-        local emitter,pl=safeObject(emitterRef),pawn()
-        if not valid(emitter) or not valid(pl) then return end
-        local owner=component and emitter:GetOwner() or emitter
-        CombatVoice.chiRenPost(path,owner,entry,source)
-        if not same(owner,pl) or not Bridge.isAdapter(activeVoice(pl)) then return end
-        if CombatVoice.hunVoiceSamples>=96 then return end
-        CombatVoice.hunVoiceSamples=CombatVoice.hunVoiceSamples+1
-        print(('[PBZAudioEventBridge] LOCAL_HUN_GAMEPLAY_VO n=%d via=%s event=%s%s\n')
-            :format(CombatVoice.hunVoiceSamples,entry,path,source and ' action='..source or ''))
-    end)
-    CombatVoice.observeHunSoundAction=protect(function(actionRef,componentRef,actorRef)
-        local action=safeObject(actionRef)
-        if not valid(action) then return end
-        local p=audioPath(action:GetPropertyValue('AkEvent'))
-        local actor=safeObject(actorRef)
-        local pl=pawn()
-        if p and p:sub(1,#VOICE_BRANCH)==VOICE_BRANCH and valid(pl) then
-            local comp=safeObject(componentRef)
-            local owner=actor or (valid(comp) and comp:GetOwner() or nil)
-            if valid(owner) and not same(owner,pl) then
-                local good,parent=pcall(function() return owner:GetOwner() end)
-                if good and same(parent,pl) then
-                    CombatVoice.chiRenPost(p,pl,'sound-action-pre:owned-actor',objpath(action))
-                end
-            end
-        end
-        if not p or p:sub(1,#VOICE_BRANCH)~=VOICE_BRANCH then return end
-        if same(safeObject(actorRef),pl) then
-            CombatVoice.observeLocalHunVoice(p,actorRef,false,'sound-action-pre',objpath(action))
-        elseif not safeObject(actorRef) then
-            CombatVoice.observeLocalHunVoice(p,componentRef,true,'sound-action-pre-component',objpath(action))
-        end
-    end)
-    CombatVoice.gapBlockerClass='/Game/RenewalContent/Actors/GameplayBlocker/BP_GapBlocker.BP_GapBlocker_C'
     CombatVoice.gapAbilityClass='/PBZCombatAsset/ActorData/Players/Hun/Abilities/GameplayBlocker/GA_GrapplingHook_Old.GA_GrapplingHook_Old_C'
-    CombatVoice.gapFlowKind='GameplayEvent.BreakBlocker.Gap.Activate'
-    CombatVoice.gapInteract=protect(function(ctx)
-        local blocker,pl=safeObject(ctx),pawn()
-        if not valid(blocker) or objpath(blocker:GetClass())~=CombatVoice.gapBlockerClass or not valid(pl) then return end
-        if not same(blocker:GetWorld(),pl:GetWorld()) or not Bridge.isAdapter(activeVoice(pl)) then return end
-        -- A same-world interaction is not yet proof of who initiated it.
-        trace('GapRoute','interact-same-world',objpath(blocker))
-    end)
-    CombatVoice.gapEvent=protect(function(target,tagRef)
-        if not tagRef or tagname(tagRef:get())~=CombatVoice.gapFlowKind then return end
-        local pl=pawn()
-        if same(safeObject(target),pl) and Bridge.isAdapter(activeVoice(pl)) then
-            trace('GapRoute','event-local',CombatVoice.gapFlowKind)
-        end
-    end)
-    CombatVoice.gapAbility=protect(function(ctx,stage)
-        local ability,pl=safeObject(ctx),pawn()
-        if not valid(ability) or objpath(ability:GetClass())~=CombatVoice.gapAbilityClass then return end
-        if same(ability:GetAvatarActorFromActorInfo(),pl) and Bridge.isAdapter(activeVoice(pl)) then
-            trace('GapRoute',stage,CombatVoice.gapAbilityClass)
-        end
-    end)
     CombatVoice.gapTaskTimeline=protect(function(_,abilityRef,_,timelineRef)
         -- Cooked factory args: owning ability, task name, timeline. Observe input only.
         local ab=safeObject(abilityRef)
@@ -1831,7 +1881,6 @@ do
         local ab,tl=safeObject(ctx),safeObject(at)
         if not valid(ab) or not valid(tl) then return end
         CombatVoice.chiRenDiag('direct',ab,tl)
-        CombatVoice.exploreTimeline(ab,tl)
         local phase=(objpath(tl) or ''):match('[:%.]([^:%.]+)$')
         if not phase then return end
         if objpath(tl:GetClass())~=TIMELINE_CLASS then return end
@@ -1841,14 +1890,6 @@ do
         if not s then return end
         local abilityClass = objpath(ab:GetClass()) or ''
         local classLower = abilityClass:lower()
-        if classLower:find('dodge', 1, true) or classLower:find('advanceddash', 1, true) or
-            classLower:find('deflect', 1, true) or
-            classLower:find('guard', 1, true) or classLower:find('stance', 1, true) then
-            local owned = same(tl:GetOuter(), ab) and 'owned' or 'shared'
-            local timelineClass = objpath(tl:GetClass()) or '?'
-            emit('R9_DEFENSE_TIMELINE', abilityClass .. ':' .. phase .. ':' .. owned,
-                abilityClass .. ' ' .. phase .. ' ' .. owned .. ' ' .. timelineClass)
-        end
         if not same(tl:GetOuter(),ab) then
             if s.shaCombo and same(s.shaCombo.ability,ab) then trace('ShaqiCombo','shared-timeline-kept',phase) end
             if s.attackReceipts[ab:GetAddress()] then trace('PackReplace','attack-shared-timeline',objpath(ab:GetClass())) end
@@ -2086,7 +2127,7 @@ do
         trace('PackAdd','ring-confirmed',source or 'native')
     end
     function CombatVoice.playRest(s,pl,t)
-        local voiceId,_,profile=activeVoice(pl)
+        local voiceId,voiceCtl,profile=activeVoice(pl)
         if not Bridge.isAdapter(voiceId) or not valid(profile) then return false end
         local pool=profile:GetPropertyValue('BellRestPool')
         if not pool or #pool==0 then trace('PackAdd','bell-pool-empty');return false end
@@ -2097,7 +2138,7 @@ do
         end
         local clip=CombatVoice.mappedClip(sound,voiceId)
         if not clip and voiceId~=Bridge.adapter.id then return false end
-        local token,why=previewRequest(clip and clip.key or Bridge.adapter.restKey)
+        local token,why=previewRequest(clip and clip.key or Bridge.adapter.restKey,voiceCtl)
         if token then
             local m=findVoiceManager(pl)
             if valid(m) then s.manager=m end
@@ -2162,11 +2203,8 @@ do
         if pos>=.97612315 and pos<=3.5 then registerBellAnimationStrike(s,'montage-strike-crossed') end
     end
     local lowHealthEnter, lowHealthReset = .30, .35
-    local function observeLowHealth(s,pl,t,packActive)
-        if not packActive then s.lowHealth=nil;return end
-        local attr=exactAttribute(pl)
-        if not valid(attr) then s.lowHealth=nil;return end
-        local hp,max=readField(attr,'Health'),readField(attr,'Health_Max')
+    local function observeLowHealth(s,pl,t,packActive,attr,hp,max)
+        if not packActive or not valid(attr) then s.lowHealth=nil;return end
         if not hp or not max or max<=0 or hp<=0 or hp>max then s.lowHealth=nil;return end
         local ratio=hp/max
         local h=s.lowHealth
@@ -2184,7 +2222,7 @@ do
         if not h.pendingUntil then return end
         if t>h.pendingUntil then h.pendingUntil=nil;trace('PackHealth','low-health-expired');return end
         if (s.previewUntil and t<s.previewUntil) or (valid(s.audio) and s.audio:IsPlaying()==true) then return end
-        local voiceId,_,profile=activeVoice(pl)
+        local voiceId,voiceCtl,profile=activeVoice(pl)
         if not Bridge.isAdapter(voiceId) or not valid(profile) then return end
         local pool=CombatVoice.readVoicePool(profile,'LowHealth')
         local mapped
@@ -2198,7 +2236,7 @@ do
             mapped=CombatVoice.mappedClip(objpath(sound),voiceId)
         end
         if not mapped and voiceId~=Bridge.adapter.id then return end
-        local token=previewRequest(mapped and mapped.key or Bridge.adapter.lowHealthKey)
+        local token=previewRequest(mapped and mapped.key or Bridge.adapter.lowHealthKey,voiceCtl)
         if token then
             h.pendingUntil=nil
             s.previewUntil=t+(mapped and mapped.seconds or 3.14)
@@ -2306,39 +2344,6 @@ do
         ['/Game/PBZContent/Blueprint/FlowGraph/FlowGraphNode/FromActor_GetItems.FromActor_GetItems_C']=true,
         ['/Game/PBZContent/Blueprint/FlowGraph/FlowGraphNode/FromMemoryFlower_GetItem.FromMemoryFlower_GetItem_C']=true,
     }
-    local itemTraceCount=0
-    local itemTraceLast={}
-    local recordItemSignal=protect(function(pl,reason,actor,detail)
-        if itemTraceCount>=96 or not valid(pl) or not Bridge.isAdapter(activeVoice(pl)) then return end
-        local class=valid(actor) and objpath(actor:GetClass()) or nil
-        local key=reason..':'..(class or '-')
-        local timestamp=now(pl)
-        if not timestamp then return end
-        local last=itemTraceLast[key]
-        if last and timestamp>=last and timestamp-last<.25 then return end
-        itemTraceLast[key]=timestamp
-        itemTraceCount=itemTraceCount+1
-        print(('[PBZAudioEventBridge] ITEM_ACTION_TRACE %s class=%s %s\n'):format(reason,class or '-',detail or ''))
-    end)
-    local function observeNativeInteractEnd(componentRef,actorRef)
-        local component,actor=safeObject(componentRef),safeObject(actorRef)
-        local pl=pawn()
-        if not valid(pl) or not valid(component) or not valid(actor) or not same(actor:GetWorld(),pl:GetWorld()) then return end
-        recordItemSignal(pl,'interaction-ended',actor,same(component:GetOwner(),pl) and 'owner=local' or 'owner=other-or-unknown')
-    end
-    local function observeBackpackGrant(context)
-        local backpack,pl=safeObject(context),pawn()
-        if not valid(backpack) or not valid(pl) then return end
-        local lib=StaticFindObject('/Script/Engine.Default__SubsystemBlueprintLibrary')
-        local class=StaticFindObject('/Script/ProjectPBZ.PBZBackPackSubsystem')
-        if not valid(lib) or not valid(class) or not same(lib:GetWorldSubsystem(pl,class),backpack) then return end
-        recordItemSignal(pl,'backpack-grant-call',backpack)
-    end
-    local function observeChestSound(context)
-        local chest,pl=safeObject(context),pawn()
-        if not valid(chest) or not valid(pl) or not same(chest:GetWorld(),pl:GetWorld()) then return end
-        recordItemSignal(pl,'chest-open-sound-call',chest,'switch='..tostring(chest:GetPropertyValue('CurSwitchState')))
-    end
     local function completeItemInteraction(s,pl,t,profile,actor,route)
         s.itemInteraction=nil
         local key=actor:GetAddress()
@@ -2371,7 +2376,6 @@ do
         local actor,pl=safeObject(ctx),pawn()
         if not valid(actor) then return end
         local localActor=same(safeObject(actorRef),pl)
-        recordItemSignal(pl,chest and 'chest-interact-call' or 'pickup-interact-call',actor,localActor and 'actor=local' or 'actor=other-or-unreadable')
         if not localActor then return end
         local s,t=gameplayState(pl)
         if not s then return end
@@ -2422,7 +2426,6 @@ do
         local voiceId,_,profile=activeVoice(pl)
         if not Bridge.isAdapter(voiceId) then return end
         local opened=chest:GetPropertyValue('CurSwitchState')==true
-        recordItemSignal(pl,'chest-switch-save',chest,'open='..tostring(opened))
         if opened then completeItemInteraction(s,pl,t,profile,chest,'chest-switch-saved') end
     end
     local function observeRecordedPickup(_,nodeRef,contextRef)
@@ -2437,7 +2440,6 @@ do
         if not s then return end
         local item=s.itemInteraction
         local owns=item and not item.chest and t<=item.expires and same(item.actor,actor)
-        recordItemSignal(pl,'pickup-reward-recorded',actor,owns and 'same-local-action' or 'action-unmatched')
         if not owns then return end
         local voiceId,_,profile=activeVoice(pl)
         if Bridge.isAdapter(voiceId) then completeItemInteraction(s,pl,t,profile,actor,'pickup-reward-recorded') end
@@ -2447,9 +2449,8 @@ do
         if not valid(node) or not itemNodes[objpath(node:GetClass())] then return end
         local pin=pinRef and pinRef:get()
         local pinName=pin and pin.PinName and pin.PinName:ToString() or nil
-        local pl=pawn()
-        recordItemSignal(pl,'pickup-flow-output',node,pinName and ('pin='..pinName) or 'pin=unreadable')
         if pinName~='获得物品的瞬间' then return end
+        local pl=pawn()
         local s,t=gameplayState(pl)
         if not s then return end
         local actor=node:GetOwnerActor()
@@ -2707,11 +2708,9 @@ do
         end
         if valid(o.mt) and not o.ai:Montage_IsPlaying(o.mt) then return CombatVoice.endIdle(o,'interrupted') end
     end
-    function CombatVoice.bindIdleExit()
+    function CombatVoice.bindIdleExit(only)
         local base='/Game/Mods/PBZCharacterTemplate/Core/BP/Characters/BP_PBZ_CharacterIdleManager.BP_PBZ_CharacterIdleManager_C:'
-        if CombatVoice.exitRetry==os.time() then return end
-        CombatVoice.exitRetry=os.time()
-        for _,kind in ipairs({'ReleaseIdle','PlayIdleClip'}) do
+        for _,kind in ipairs(only and {only} or {'ReleaseIdle','PlayIdleClip'}) do
             local fn=base..kind
             local f=StaticFindObject(fn)
             if valid(f) then
@@ -2753,7 +2752,7 @@ do
         if s.previewEvent~='IdleVoice' and s.previewUntil and t<s.previewUntil then return trace('IdleVoice','busy',name) end
         local owner=CombatVoice.idleOwner(mesh,anim)
         local key=clip.key
-        local token,seq=previewRequest(key)
+        local token,seq=previewRequest(key,c)
         if not token then return trace('IdleVoice','not-sent',tostring(seq)) end
         s.idleVoiceAt=t;s.idleVoiceKey=name
         s.previewUntil=t+clip.seconds
@@ -2769,11 +2768,7 @@ do
         end
     end
     function CombatVoice.bindIdleVoice()
-        local fn=Bridge.adapter.idleNotify
-        if type(fn)~='string' or not fn:match('^/Game/[%w_/]+%.[%w_]+:Received_Notify$') then return end
-        local stamp=os.time()
-        if CombatVoice.idleRetry==stamp then return end
-        CombatVoice.idleRetry=stamp
+        local fn=idleNotifyPath(); if not fn then return end
         local f=StaticFindObject(fn)
         if not valid(f) or (hooked[fn] and hooked[fn].addr==f:GetAddress()) then return end
         local ok,pre,post=pcall(RegisterHook,fn,protect(CombatVoice.idleVoice))
@@ -2801,7 +2796,6 @@ do
         current,pending,clock={},{},0
         bellWidgets,bellSeeded,bellSeq={},false,0
         CombatVoice.chiRenLast,CombatVoice.stanceProbeWindow,CombatVoice.idleLease=nil,nil,nil
-        CombatVoice.exitRetry,CombatVoice.idleRetry=nil,nil
         pcall(CombatVoice.disarmNativeHurt)
         if stopping then pcall(CombatVoice.previewStop) end
         pcall(CombatVoice.fxStop)
@@ -2827,8 +2821,6 @@ do
     function CombatVoice.watchBell()
         if CombatVoice.fxOwner then CombatVoice.safeFxCheck() end
         if CombatVoice.idleLease then CombatVoice.safeCheckIdle() end
-        CombatVoice.safeBindIdleExit()
-        CombatVoice.safeBindIdleVoice()
         CombatVoice.disarmNativeHurt()
         local pl=pawn()
         local s,t=gameplayState(pl)
@@ -2838,7 +2830,7 @@ do
             if #list<=32 then for _,w in ipairs(list) do rememberBell(w) end end
             bellSeeded=true;s.nextBellSeed=os.time()+2
         end
-        local voiceId,_,profile=activeVoice(pl)
+        local voiceId,_,profile=activeVoice(pl,true)
         local nextOwner=voiceId or false
         if s.bridgeOwner~=nil and s.bridgeOwner~=nextOwner then
             if s.previewUntil then CombatVoice.previewStop() end
@@ -2860,6 +2852,8 @@ do
             s.nearbyRoster=nil
             return
         end
+        -- Only signal from an active adapter; maintenance runs on the game thread.
+        R1.warmRoute=packActive and not tableRoutes and not routeLoadTried and nextTableRead==0 and Life.epoch or nil
         if packActive then
             local ok,err=pcall(observeCombatEntry,s,pl,t,profile)
             if not ok then s.hostileContact=nil;trace('PackLifecycle','hatred-read-unavailable',tostring(err)) end
@@ -2878,9 +2872,10 @@ do
             s.nearbyAnnounced=nil
             s.nearbyRoster=nil
         end
-        if packActive or s.medicine then
-            local attr=exactAttribute(pl)
-            local hp,max
+        local attr,hp,max
+        local medicine=s.medicine
+        if packActive or medicine then
+            attr=exactAttribute(pl)
             if valid(attr) then hp,max=readField(attr,'Health'),readField(attr,'Health_Max') end
             if s.medicine then observeMedicineHealth(s,pl,t,attr,hp,max) end
             if packActive and valid(attr) then
@@ -2891,7 +2886,12 @@ do
         else
             s.packActiveHurt=nil
         end
-        observeLowHealth(s,pl,t,packActive)
+        -- Reuse only this heartbeat's attribute sample; medicine may dispatch a callback.
+        if packActive and medicine then
+            attr=exactAttribute(pl)
+            if valid(attr) then hp,max=readField(attr,'Health'),readField(attr,'Health_Max') end
+        end
+        observeLowHealth(s,pl,t,packActive,attr,hp,max)
         if packActive then CombatVoice.flushHit(s,pl,t,profile) else s.hurtQueue=nil end
         observeLocalBellMontage(s,pl,packActive)
         if not next(bellWidgets) and not s.restMenuOpen then return end
@@ -2930,7 +2930,9 @@ do
     local function observeHunHurtSelector(context, ascRef, strengthRef)
         CombatVoice.disarmNativeHurt()
         local pl=pawn()
-        if not valid(pl) or not Bridge.isAdapter(activeVoice(pl)) then return end
+        if not valid(pl) then return end
+        local id,_,hurtProfile=activeVoice(pl)
+        if not Bridge.isAdapter(id) then return end
         local config=safeObject(context)
         local path=objpath(config)
         if path~='/PBZCombatAsset/ActorData/Players/Hun/Hit_Hun_Combined.Hit_Hun_Combined' then return end
@@ -2940,38 +2942,23 @@ do
         if not ok or type(strength)~='string' or not strength:match('^Hitreact%.Strength%.[%w%.]+$') then
             strength='unavailable'
         end
-        local _,_,hurtProfile=activeVoice(pl)
         CombatVoice.armNativeHurt(pl,hurtProfile,strength)
         local t=now(pl)
         local heavy=CombatVoice.hitStrength(strength)
         if heavy~=nil and t then CombatVoice.queueHit(state(pl,t),t,hurtProfile,heavy,strength) end
-    end
-    local function observeHunHurtPost(eventRef,emitterRef,component,entry)
-        local p=audioPath(safeObject(eventRef))
-        if p==CombatVoice.exploreHookVoice then CombatVoice.explorePost(p,emitterRef,component,entry) end
-        if p and p:sub(1,#VOICE_BRANCH)==VOICE_BRANCH then CombatVoice.observeLocalHunVoice(p,emitterRef,component,entry) end
     end
     CombatVoice.hooks={
         {APPLY,CombatVoice.noteManual},
         {RESTORE_SELECTION,CombatVoice.noteManual},
         {MODIFY,CombatVoice.preModify,CombatVoice.postModify},
         {'/Script/PBZCombatAsset.PBZ_HitAnimSetBase:GetHurtSound',observeHunHurtSelector},
-        {'/Script/AkAudio.AkAudioEvent:PostOnActor',function(event,actor) observeHunHurtPost(event,actor,false,'ak-actor') end},
-        {'/Script/AkAudio.AkAudioEvent:PostOnComponent',function(event,comp) observeHunHurtPost(event,comp,true,'ak-component') end},
-        {'/Script/ProjectPBZ.PBZSoundFXSubsystem:PBZPostEventOnActor',function(_,event,actor) observeHunHurtPost(event,actor,false,'subsystem-actor') end},
-        {'/Script/ProjectPBZ.PBZSoundFXSubsystem:PBZPostEventOnAkComponent',function(_,event,comp) observeHunHurtPost(event,comp,true,'subsystem-component') end},
-        {CombatVoice.exploreHookClass..':K2_ActivateAbility',CombatVoice.exploreActivate,nil,true},
-        {CombatVoice.gapBlockerClass..':OnInteract',CombatVoice.gapInteract,nil,true},
-        {CombatVoice.gapAbilityClass..':K2_ActivateAbility',function(ctx) CombatVoice.gapAbility(ctx,'ability-local') end,nil,true},
-        {CombatVoice.gapAbilityClass..':HookStart',function(ctx) CombatVoice.gapAbility(ctx,'hook-start-local') end,nil,true},
         {'/Script/LegoAbility.LGATask_PlayTimeline:PlayTimeline',function(ctx,ability,name,timeline)
             CombatVoice.chiRenDiag('task',safeObject(ability),safeObject(timeline))
             CombatVoice.shaqiTask(ability,timeline)
             CombatVoice.gapTaskTimeline(ctx,ability,name,timeline)
         end,nil,true},
-        {'/Script/ProjectPBZ.LGAAction_PlaySoundDefault:OnPrePostEvent',CombatVoice.observeHunSoundAction},
         {BROADCAST,CombatVoice.broadcast},
-        {'/Script/GameplayAbilities.AbilitySystemBlueprintLibrary:SendGameplayEventToActor',function(ctx,target,tagRef) CombatVoice.stanceGameplayEvent(target,tagRef);CombatVoice.gapEvent(target,tagRef);observeMedicineUse(ctx,target,tagRef) end},
+        {'/Script/GameplayAbilities.AbilitySystemBlueprintLibrary:SendGameplayEventToActor',function(ctx,target,tagRef) CombatVoice.stanceGameplayEvent(target,tagRef);observeMedicineUse(ctx,target,tagRef) end},
         {STOP,CombatVoice.stop},
         {ATTACK_LOCK_END,CombatVoice.endAttack},
         {chestClass..':OnInteract',function(c,actor) rememberItemInteraction(c,actor,true) end,nil,true},
@@ -2981,9 +2968,6 @@ do
         {itemFlowClass..':InteractEvent',function(c,actor) rememberItemInteraction(c,actor,false) end},
         {'/Script/Flow.FlowNode:TriggerOutputPin',observeLootOutput},
         {'/Game/PBZContent/Blueprint/FlowGraph/FunctionLib/BP_FlowUtils.BP_FlowUtils_C:AddNodeToExecuteNode',observeRecordedPickup},
-        {'/Script/ProjectPBZ.PBZInteractComponent:EndInteract',observeNativeInteractEnd},
-        {'/Script/ProjectPBZ.PBZBackPackSubsystem:AddPropsByMap',observeBackpackGrant},
-        {chestClass..':OpenChestSound',observeChestSound,nil,true},
         {BELL_ENTER,CombatVoice.bellEnter},
         {BELL_RING,function(c) CombatVoice.bellRing(c,'native') end},
         {BELL_IMPULSE,function(c) CombatVoice.bellRing(c,'impulse') end},
@@ -2995,7 +2979,7 @@ do
         {HEAVY_CLASS..':K2_OnEndAbility',CombatVoice.endAttack},
     }
     for _,path in ipairs(switchOverrides) do
-        CombatVoice.hooks[#CombatVoice.hooks+1]={path..SWITCH_ACTIVATE,CombatVoice.onSwitch}
+        CombatVoice.hooks[#CombatVoice.hooks+1]={path..SWITCH_ACTIVATE,CombatVoice.onSwitch,switchClass=path}
     end
 end
 
@@ -3005,12 +2989,7 @@ local hooks={
     {PLAY_TIMELINE,CombatVoice.timeline},
     {LIGHT_ACTIVATE,CombatVoice.onLight},
 }
--- Most hooks keep the startup budget; streamed scene functions may appear later.
-local lateSceneHooks={}
-for _,h in ipairs(CombatVoice.hooks) do
-    hooks[#hooks+1]=h
-    if h[4] then lateSceneHooks[#lateSceneHooks+1]=h end
-end
+for _,h in ipairs(CombatVoice.hooks) do hooks[#hooks+1]=h end
 local function registerBridgeHook(h)
     if hooked[h[1]] then return true end
     local fn=StaticFindObject(h[1])
@@ -3025,8 +3004,187 @@ local function registerBridgeHook(h)
     if not announced[h[1]] then announced[h[1]]=true;emit('HOOK_UNAVAILABLE',h[1],h[1]) end
     return false
 end
+-- Retry jobs contain only static paths and scalar scheduling state. Successful main hooks
+-- retain their original lifetime; idle Blueprint bindings still verify the UFunction address.
+local jobs={}
+for _,h in ipairs(hooks) do jobs[#jobs+1]={h=h,manager=h[1]:find('/Game/Mods/PBZCharacterTemplate/',1,true)==1} end
+local idleBase='/Game/Mods/PBZCharacterTemplate/Core/BP/Characters/BP_PBZ_CharacterIdleManager.BP_PBZ_CharacterIdleManager_C:'
+for _,kind in ipairs({'ReleaseIdle','PlayIdleClip'}) do
+    jobs[#jobs+1]={path=idleBase..kind,kind=kind}
+end
+if idleNotifyPath() then jobs[#jobs+1]={path=idleNotifyPath()} end
+-- VoicePerfR2: keep optional switch overrides independent of round/criticalReady.
+-- These jobs retain only static data and numbers. Never carry an ability or its
+-- class wrapper across worlds. First registration is still tried unconditionally.
+R1.switches={}
+for _,j in ipairs(jobs) do
+    if j.h and j.h.switchClass then
+        local job=j
+        R1.switches[#R1.switches+1]=job
+        job.short=job.h.switchClass:match('%.([^%.]+)$')
+        job.listening=R1.subscribe(job.h.switchClass,function()
+            -- This notification may precede initialization or run off the GT.
+            if not job.done then job.signal=Life.epoch end
+        end)
+        job.hintAt=5*#R1.switches
+    end
+end
+local function eligible(j)
+    if j.short then return not j.tried and not hooked[j.h[1]] end
+    return not j.h or (not hooked[j.h[1]] and (j.manager or j.h[4] or R1.round<=60 or not CombatVoice.criticalReady()))
+end
+local function probe(j,explicit)
+    -- A missing UI/manager/idle dependency should not force a long-path miss
+    -- every few beats. Keep the original cold and notification probes; never
+    -- suppress lease work, or the address check of a previously bound hook.
+    if not explicit and j.owner and not hooked[j.path or j.h[1]] then
+        local t=R1.begin()
+        local ok,seen=pcall(R1.hasInstance,j.owner,j.leaf)
+        R1.finish('hint',t)
+        if ok and not seen then
+            local item=R1.schedule[j] or {}
+            R1.schedule[j]=item
+            item.at=R1.n+(R1.hasUI and 15 or 50)
+            R1.nextAt=0
+            return
+        end
+    end
+    local before=R1.begin()
+    if j.short then j.tried=true;j.signal=nil end
+    if j.h then registerBridgeHook(j.h)
+    elseif j.kind then CombatVoice.safeBindIdleExit(j.kind)
+    else CombatVoice.safeBindIdleVoice() end
+    R1.finish(j.h and 'hook' or 'idle',before)
+    if j.short then
+        R1.finish('switch',before)
+        if hooked[j.h[1]] then
+            j.done=true;R1.swBound=(R1.swBound or 0)+1
+        else
+            R1.swMiss=(R1.swMiss or 0)+1
+            -- A load callback can be early. Rate-limit repeated notifications
+            -- for a partial class without disabling subsequent late binding.
+            if j.missed then
+                j.delay=math.min(100,(j.delay or 2.5)*2)
+                j.retryAt=R1.n+j.delay
+            end
+            j.missed=true
+        end
+        return
+    end
+    local item=R1.schedule[j] or {}
+    R1.schedule[j]=item
+    local live=hooked[j.path or j.h[1]]
+    if not live and not j.owner and (j.manager or j.path) then
+        local owner=(j.path or j.h[1]):match('^(.*):')
+        local listens
+        if j.manager then
+            if owner==VOICE_MANAGER then listens=R1.managerNotify else listens=R1.listening end
+        elseif j.kind then listens=R1.exitNotify
+        else listens=R1.voiceNotify end
+        if listens then j.owner=owner;j.leaf=owner:match('%.([^%.]+)$') end
+    end
+    local wait
+    if live then
+        local blind=(j.kind and not R1.exitNotify) or (j.path and not j.kind and not R1.voiceNotify)
+        wait=(j.path and (CombatVoice.fxOwner or CombatVoice.idleLease or (blind and R1.hasUI))) and 3 or 50
+    elseif R1.hasUI then
+        wait=j.h and 5 or 3
+    else
+        item.delay=math.min(50,(item.delay or 2.5)*2)
+        wait=item.delay
+    end
+    item.at=R1.n+wait
+    R1.nextAt=0
+end
+-- Cheap instance hints for pre-existing objects and missed subscriptions.
+-- A short name is only a filter; verify the full owner class before the
+-- expensive function lookup. The registration path stays exactly as before.
+function R1.hasInstance(owner,leaf)
+    for _,o in ipairs(FindAllOf(leaf) or {}) do
+        if valid(o) and objpath(o:GetClass())==owner then return true end
+    end
+    return false
+end
+function R1.switchStep()
+    local due
+    for _,j in ipairs(R1.switches) do
+        if not j.done and R1.n>=(j.retryAt or 0) then
+            if j.signal==Life.epoch then probe(j);return end
+            if j.tried and R1.n>=j.hintAt and (not due or j.hintAt<due.hintAt) then due=j end
+        end
+    end
+    if not due then return end
+    -- At most one fallback class per heartbeat; no burst on UI wake/travel.
+    due.hintAt=R1.n+(due.listening and 50 or 5)
+    local t=R1.begin()
+    local ok,present=pcall(R1.hasInstance,due.h.switchClass,due.short)
+    R1.finish('hint',t)
+    if ok and present then
+        probe(due)
+    elseif not ok then
+        emit('R2_HINT_ERROR',due.short,due.short)
+        -- On hosts lacking both mechanisms retain a bounded compatibility retry.
+        if not due.listening then due.hintAt=R1.n+100;probe(due) end
+    end
+end
+local function batch(main,idle)
+    for _,j in ipairs(jobs) do
+        if ((j.h and main) or (not j.h and idle)) and eligible(j) then probe(j,true) end
+    end
+end
+function R1.dispatch()
+    -- A real load/creation event takes priority over the steady-state discovery budget.
+    R1.switchStep()
+    local wake,iw=R1.wake,R1.idleWake
+    R1.wake=false;R1.idleWake=false
+    if R1.cold or wake or iw then
+        local cold=R1.cold
+        R1.cold=false
+        batch(wake or (cold and R1.round>0),cold or iw)
+        return
+    end
+    if R1.round==0 or R1.n<R1.nextAt then return end
+    local nextAt=R1.n+50
+    for i=1,#jobs do
+        local idx=(R1.cursor+i-1)%#jobs+1
+        local j=jobs[idx]
+        local plan=R1.schedule[j]
+        if plan and plan.at>R1.n then nextAt=math.min(nextAt,plan.at)
+        elseif eligible(j) then
+            -- Defer one tick on UI discovery, but do not starve when notifications are absent.
+            if R1.scanned and not R1.defer then R1.defer=true;return end
+            R1.defer=false
+            R1.cursor=idx;probe(j);return
+        end
+    end
+    R1.defer=false;R1.nextAt=nextAt
+end
+local leaseHeartbeat=protect(CombatVoice.maintainLease)
+local function maintain()
+    R1.round=R1.round+1
+    if not R1.normal or R1.round==1 then
+        local ok,why=pcall(batch,true,not R1.normal)
+        if not ok then emit('R1_BIND_ERROR',tostring(why),tostring(why)) end
+    end
+    leaseHeartbeat()
+    if not R1.normal then
+        R1.n=R1.n+5
+        R1.switchStep()
+        protect(CombatVoice.watchBell)()
+    end
+    if R1.round==10 or R1.round==60 then
+        for _,h in ipairs(hooks) do
+            if not hooked[h[1]] then emit('R1_HOOK_PENDING',h[1]..R1.round,h[1]..' round='..R1.round) end
+        end
+    end
+    if R1.warmRoute==Life.epoch then
+        R1.warmRoute=nil
+        refreshRouteTable()
+    end
+end
+local safeMaintain=protect(maintain,'maint')
 local pending=false
-local attempts=0
+
 LoopAsync(1500,function()
     if Life.untilAt and os.time()<Life.untilAt then return false end
     local ticket=Life.epoch
@@ -3035,31 +3193,15 @@ LoopAsync(1500,function()
     local ok=pcall(ExecuteInGameThread,function()
      if ticket~=Life.epoch then return end
         if Life.blocked() then pending=false;return end
-        pending=false; attempts=attempts+1
-        local startup=attempts<=60 or not CombatVoice.criticalReady()
-        if startup then
-            for _,h in ipairs(hooks) do registerBridgeHook(h) end
-        end
-        for i=#lateSceneHooks,1,-1 do
-            local h=lateSceneHooks[i]
-            if hooked[h[1]] or (not startup and registerBridgeHook(h)) then
-                table.remove(lateSceneHooks,i)
-            end
-        end
-        protect(CombatVoice.maintainLease)()
-        if type(LoopInGameThreadWithDelay)~='function' then protect(CombatVoice.watchBell)() end
-        if attempts==10 or attempts==60 then
-            for _,h in ipairs(hooks) do
-                if not hooked[h[1]] then emit('P4_HOOK_PENDING',h[1]..attempts,h[1]..' attempts='..attempts) end
-            end
-        end
+        pending=false
+        safeMaintain()
     end)
     if not ok then pending=false end
     -- Keep one lightweight game-thread heartbeat for recovery; registrations remain idempotent.
     return false
 end)
 if type(LoopInGameThreadWithDelay)=='function' then
-    LoopInGameThreadWithDelay(300,protect(CombatVoice.watchBell))
+    LoopInGameThreadWithDelay(300,protect(CombatVoice.watchBell,'watch'))
     LoopInGameThreadWithDelay(65,CombatVoice.sampleStanceMontage)
 end
-print('[PBZAudioEventBridge] PBZ_VOICE_POOLS_R9 native hurt trace, directional dodge, medicine, death, combat and item acquisition with committed action checks and enemy scouting 25m/50m ready; late chest hooks and shadow attack voice enabled; exploration hook trace enabled; local Hun gameplay voice trace ready; map gap route trace ready; gap task timeline mute ready.\n')
+print('[PBZAudioEventBridge] PBZ_VOICE_POOLS_R9 native hurt, directional dodge, medicine, death, combat and item acquisition with committed action checks and enemy scouting 25m/50m ready; late chest hooks and shadow attack voice enabled; gap task timeline mute ready; ProbeClean21B + VoicePerfR2 + VoiceRouteR4.\n')

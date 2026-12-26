@@ -207,26 +207,15 @@ return function(a,C,dir)
  local function roster()
   local b=buf;local p=b.p;local origin=p:K2_GetActorLocation()
   local seen,rows={},{}
-  local diag={outside=0,missing=0,extra=0,pawn=0,labels={},sphere=0,class=0,near=0,hostile=0,mesh=0}
+  local diag={pawn=0,sphere=0,class=0,near=0,hostile=0,mesh=0}
   b.diag=diag
   local function visit(o)
    if seen[o:GetAddress()] or same(o,p) then return end
    seen[o:GetAddress()]=true
    local d=distance(o:K2_GetActorLocation(),origin)
-   if d>R.radius^2 then
-    diag.outside=diag.outside+1
-    if not diag.far or d<diag.far then
-     diag.far=d;diag.farName='?'
-     pcall(function()diag.farName=o:GetClass():GetFullName():match('([^./ ]+)$') end)
-    end
-    return
-   end
+   if d>R.radius^2 then return end
    diag.near=diag.near+1
    local eligible,tag=enemy(o)
-   if #diag.labels<12 then
-    local ok,n=pcall(function()return o:GetClass():GetFullName():match('([^./ ]+)$')end)
-    diag.labels[#diag.labels+1]=(ok and n or '?')..':'..tag..(eligible and '+' or '-')..math.floor(math.sqrt(d)/100)..'m'
-   end
    if not eligible then
     -- A hidden meta controller is not itself a renderable monster. Inspect
     -- one such owner per scan; only independently eligible Pawns may enter.
@@ -488,15 +477,6 @@ return function(a,C,dir)
    components(o,buf.skel,take);components(o,buf.static,take)
    if collectCloth and valid(buf.ca) then components(o,buf.ca,cloth) end
   end)
-  if native then
-   local summary={}
-   for _,v in ipairs(items) do
-    local mesh=v.mesh:GetFullName():match('([^./ ]+)$') or '?'
-    summary[#summary+1]=mesh..':'..(v.chaos and 'CA/' or '')..(v.mount and v.mount.name or v.layer and 'leader' or v.ring and 'pose' or 'rigid')
-   end
-   local text=table.concat(summary,',')
-   if text~=track.lastParts then log('Hun25 '..text);track.lastParts=text end
-  end
   track.fxHints=hints
   track.parts=items
  end
@@ -689,10 +669,7 @@ return function(a,C,dir)
     -- reassigning the clothing budget to the priority track.
     candidates[#candidates+1]={p=p,m=m,tr=tr,major=rows[i].d<0}
     if tr then left[tr.cap]=left[tr.cap]-1 end
-    if #candidates>=maxActors then b.diag.extra=#rows-i;break end
-   else
-    b.diag.missing=b.diag.missing+1
-    pcall(function()b.diag.miss=p:GetClass():GetFullName():match('([^./ ]+)$') end)
+    if #candidates>=maxActors then break end
    end
   end
   for _,t in ipairs(b.foes) do if not used[t] then releaseFoe(b,t) end end
@@ -727,13 +704,6 @@ return function(a,C,dir)
   end
   while b.departed and #kept+#b.departed>maxActors do retire(table.remove(b.departed,1)) end
   b.foes=kept
-  b.rosterHistory=b.rosterHistory or {}
-  local d=b.diag
-  local line=('near=%d accepted=%d meshes=%d kept=%d noMesh=%d:%s overflow=%d outside=%d nearestOut=%s@%dm %s'):format(
-    d.near,d.hostile,d.mesh,#kept,d.missing,d.miss or '-',d.extra,d.outside,d.farName or '-',math.floor(math.sqrt(d.far or 0)/100),table.concat(d.labels,','))
-  local trace=b.rosterHistory
-  if #trace>=7 then table.remove(trace,1) end
-  trace[#trace+1]={time=now,line=line..' attachedPawns='..tostring(d.children or 0)}
  end
  local function fail(now,why)
   local delay=(buf and buf.pauseDebt) or 0;reset();R.untilAt=now+delay+10
@@ -1006,13 +976,10 @@ return function(a,C,dir)
   local d=b.diag or {}
   log(('ready %.3fs player=%d enemy=%d parts=%d tracks=%d sphere=%d npc=%d near=%d faction=%d mesh=%d errors=%d'):format(
    span,#list,count,#b.hero.parts,#ac.foes,d.sphere or 0,d.class or 0,d.near or 0,d.hostile or 0,d.mesh or 0,b.err))
-  log('roster departed='..#(b.departed or {})..' pawn='..(d.pawn or 0)..' '..table.concat(d.labels or {},','))
+  log('roster departed='..#(b.departed or {})..' pawn='..(d.pawn or 0))
   log(('probe class=%s samples=%d slow=%d max=%.2fms relaxed=%s'):format(
    d.fallback and 'Pawn' or 'RenewalNPC',b.probes,b.bad,b.worst*1000,tostring(not not b.relaxed)))
   report(b)
-  for _,r in ipairs(b.rosterHistory or {}) do
-   if b.mark-r.time<5.2 then log(('Perf31 roster -%.2fs %s'):format(b.mark-r.time,r.line)) end
-  end
   ac.radius=R.radius
   ac.origin=b.hero.slots[b.hero.head].center
   local recorded,info={},{}

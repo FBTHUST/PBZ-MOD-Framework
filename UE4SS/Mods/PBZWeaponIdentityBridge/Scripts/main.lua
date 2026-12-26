@@ -55,11 +55,15 @@ local function report(k, message)
     if messages[k] ~= message then print(PREFIX .. message .. '\n'); messages[k] = message end
 end
 
+-- UE FName display case varies with load order. Compare whole ASCII names,
+-- never suffixes. Keep canonical IDs and socket strings at the Core boundary.
+local function sameName(a,b) return a:lower()==b:lower() end
 local function supported(manager)
     local ok, value = pcall(prop, manager, 'ScopedIdentityBridge')
     return ok and type(value) == 'boolean'
 end
 
+local JIN='/PBZCombatAsset/ActorData/Players/Hun/ShaqiWeapon/JinGua/BP_ShaqiWeapon_JinGua.BP_ShaqiWeapon_JinGua_C'
 local published={}
 local bridge = Core.new(Catalog, function(k, rows)
     local manager = managers[k]
@@ -71,11 +75,15 @@ local bridge = Core.new(Catalog, function(k, rows)
     for i, row in ipairs(rows) do actors[i], ids[i] = row.actor, FName(row.id) end
     local accepted = {}
     manager:SetWeaponIdentitySnapshot(actors, ids, accepted)
-    if accepted.Success then published[k]=#rows>0 and #rows or nil end
+    if accepted.Success then
+        local snapshot={}
+        for i,row in ipairs(rows) do snapshot[i]={id=row.id,key=row.key} end
+        published[k]=#rows>0 and snapshot or nil
+    end
     return accepted.Success == true
 end)
 
-local JIN='/PBZCombatAsset/ActorData/Players/Hun/ShaqiWeapon/JinGua/BP_ShaqiWeapon_JinGua.BP_ShaqiWeapon_JinGua_C'
+
 Catalog.JinGua={category='Shachi',parts={{class=JIN,armed='weapon_r'}}}
 local function equal(a,b) return valid(a) and valid(b) and key(a)==key(b) end
 local function collectJin(backpack,component,source)
@@ -83,7 +91,7 @@ local function collectJin(backpack,component,source)
     local slots=prop(backpack,'ShaqiWeapons')
     local seen=false
     prop(component,'RuntimeWeaponData'):ForEach(function(k,v)
-        if fname(k:get().TagName)~='Weapon.Slot.Shachi' then return end
+        if not sameName(fname(k:get().TagName),'Weapon.Slot.Shachi') then return end
         if seen then error('duplicate Shachi slot') end
         seen=true
         local items=v:get().Weapons
@@ -92,13 +100,14 @@ local function collectJin(backpack,component,source)
             return
         end
         for i=1,#items do
-            if fname(slots[i])=='JinGua' then
+            local id=fname(slots[i])
+            if sameName(id,'JinGua') then
                 local actors=items[i].WeaponActors
                 for j=1,#actors do
                     local w=actors[j]
                     if valid(w) and path(w:GetClass())==JIN then
                         local r=w:K2_GetRootComponent()
-                        if valid(r) and equal(r:GetAttachParent(),source) and fname(r:GetAttachSocketName())=='weapon_r' then
+                        if valid(r) and equal(r:GetAttachParent(),source) and sameName(fname(r:GetAttachSocketName()),'weapon_r') then
                             out[#out+1]={actor=w,key=key(w),id='JinGua',class=JIN,category='Shachi',socket='weapon_r',attached=true}
                         end
                     end
@@ -174,16 +183,25 @@ end
 
 -- Only compare scalar IDs and counts; never dereference cached actors across maps.
 local function lostSnapshot(manager,k)
-    local count=published[k]
-    return not prop(manager,'ScopedIdentityBridge') or
-        (count and (#prop(manager,'OverrideActors')~=count or #prop(manager,'OverrideIds')~=count))
+    if not prop(manager,'ScopedIdentityBridge') then return true end
+    local expected=published[k]
+    if not expected then return false end
+    local ids=prop(manager,'OverrideIds')
+    local actors=prop(manager,'OverrideActors')
+    if #ids~=#expected or #actors~=#expected then return true end
+    for i,v in ipairs(expected) do
+        if not sameName(fname(ids[i]),v.id) or not valid(actors[i]) or key(actors[i])~=v.key then return true end
+    end
+    return false
 end
 
-
+local hookPaths={'/Script/SGameCombatSystem.CharacterWeaponsComponent:SetCurrentWeapon',
+                 '/Script/SGameCombatSystem.CharacterWeaponsComponent:SetSlotWeapon'}
 local function register_hooks()
-    for _, name in ipairs({'SetCurrentWeapon', 'SetSlotWeapon'}) do
-        local f = '/Script/SGameCombatSystem.CharacterWeaponsComponent:' .. name
+    if hooks[hookPaths[1]] and hooks[hookPaths[2]] then return end
+    for _, f in ipairs(hookPaths) do
         if not hooks[f] and valid(StaticFindObject(f)) then
+            local name = f:match(':(.+)$')
             local ok, pre, post = pcall(RegisterHook, f, function() end, function() generation = generation + 1 end)
             hooks[f] = ok and {pre, post} or {}
             report(f, ok and ('Registered native change hook: ' .. name) or ('Using read-only resync: ' .. name))
@@ -227,7 +245,12 @@ local function poll()
                     if reason and not owned[k] then report('read',tostring(reason)) end
                     if owned[k] or (rows and #rows > 0) then
                         if owned[k] and rows and #rows > 0 and not reason then manager:TouchWeaponIdentityBridge() end
-                        local accepted, status = bridge:observe(k, rows or {}, reason, generation)
+                        -- Global change hooks also fire on unrelated equips. Jin-only rows are
+                        -- independently validated every poll. Still require two matching samples;
+                        -- bridge_core invalidates on missing, changed or invalid rows.
+                        local jinOnly=rows and #rows>0 and not reason
+                        for _,v in ipairs(rows or {}) do if v.id~='JinGua' then jinOnly=false;break end end
+                        local accepted, status = bridge:observe(k, rows or {}, reason, jinOnly and 'Jin' or generation)
                         if not accepted then report(k, 'Identity unavailable; original retained: ' .. tostring(status))
                         elseif status == 'updated' then
                             report(k, 'Applied exact native ItemId: ' .. rows[1].id .. ' (' .. #rows .. ' actors)')
@@ -264,4 +287,4 @@ LoopAsync(200, function()
     if not ok then pending = false; report('dispatch', tostring(err)) end
     return false
 end)
-print(PREFIX .. 'JinRestore20 Scoped JinGua / Tang / HeiMoShang identity support loaded.\n')
+print(PREFIX .. 'JinCase21 Scoped JinGua / Tang / HeiMoShang identity support loaded.\n')

@@ -11,6 +11,23 @@ local function percent(n,d)
  if type(n)~='number' or n~=n or n<0 or n>100 then return d end
  return math.floor(n+.5)
 end
+-- VoiceLevel26: read only the event's existing controller. No additional polling or stored world references.
+local function characterGain(controller)
+    if not controller then return 100 end
+    local ok,level,muted=pcall(function()
+        return controller:GetPropertyValue('CharacterVoiceVolume'),controller:GetPropertyValue('CharacterVoiceMuted')
+    end)
+    if not ok then return 100 end
+    if muted==true then return 0 end
+    if type(level)~='number' or level~=level or level<0 or level>100 then return 100 end
+    return math.floor(level+.5)
+end
+local function characterKey(key,controller)
+    if key=='STOP' then return key end
+    local gain=characterGain(controller)
+    if gain==100 then return key end
+    return 'v:'..gain..':'..key
+end
 local function active(was,hp,max,t)
  if not hp or not max or max<=0 or hp<=0 or hp>max or hp~=hp or max~=max then return false end
  return hp*100<=max*t+0.0001 or (was and hp<max and hp*100<max*(t+3))
@@ -154,7 +171,7 @@ local function install(H,root,source,Life)
     local clip=draw(reg,prop(menu,'AuditionProfile'),k)
     if not clip then feedback('',tr('No mapped audio','该池暂无外播映射'))
     else
-     pool=k;preview=send(0,clip.key);previewStart=os.time()
+     pool=k;preview=send(0,characterKey(clip.key,ui));previewStart=os.time()
      if not preview then feedback('',tr('Player unavailable','播放器未就绪')) end
     end
    end
@@ -226,19 +243,24 @@ local function install(H,root,source,Life)
   local menu=prop(ui,'Menu')
   if prop(ui,'MenuOpen') and valid(menu) then panel(ui,menu,pc)
   elseif lastMenu then stopPreview();lastMenu=nil;picker=nil;front=nil end
-  local watching=lastMenu and prop(menu,'CurrentPage')==4 and prop(menu,'DeckToggle')~=nil
-  local enabled=prop(ui,'MasterEnabled') and prop(ui,'LowHealthMusicEnabled')
+  local deck
+  if lastMenu and prop(menu,'CurrentPage')==4 then deck=prop(menu,'DeckToggle') end
+  local watching=deck~=nil
+  local master=prop(ui,'MasterEnabled')
+  local enabled=master and prop(ui,'LowHealthMusicEnabled')
   if not watching then manual=false;seenClock=nil;if not playing then paused=false end end
   local hp,max
   if enabled or watching then hp,max=sample() end
   local previous=playing
-  local threshold=math.max(1,percent(prop(ui,'LowHealthMusicThreshold'),50))
+  local threshold=enabled and math.max(1,percent(prop(ui,'LowHealthMusicThreshold'),50))
   playing=enabled and active(playing,hp,max,threshold) or false
-  local cinematic=pc.bCinematicMode==true
-  local host=prop(ui,'Host')
-  local mgr=valid(host) and host.CinematicManager
-  if valid(mgr) and mgr.Workers and #mgr.Workers>0 then cinematic=true end
-  local safe=prop(ui,'MasterEnabled') and hp and max and hp>0 and max>0 and hp<=max and not cinematic
+  local safe=master and hp and max and hp>0 and max>0 and hp<=max
+  if safe then
+   local host=prop(ui,'Host')
+   local mgr=valid(host) and host.CinematicManager
+   local workers=valid(mgr) and mgr.Workers
+   safe=pc.bCinematicMode~=true and not (workers and #workers>0)
+  end
   if previous and not playing then
    if enabled and safe and not paused then fadeUntil=os.time()+4 end
    paused=false;manual=false;seekId=0
@@ -246,7 +268,7 @@ local function install(H,root,source,Life)
   if playing or not safe or not enabled then fadeUntil=0 end
   if not safe then clearTransport();playing=false end
   if watching then
-   local action=prop(menu,'DeckToggle')
+   local action=deck
    if action~=toggle then
     toggle=action
     if safe then
@@ -270,8 +292,9 @@ local function install(H,root,source,Life)
   local on=playing or manual
   if not on then seekId=0 end
   local state=on and (paused and 'P' or '1') or (fadeUntil>os.time() and 'F' or '0')
-  local ctl=state..','..(prop(ui,'LowHealthMusicResume') and '1' or '0')..','..(watching and '1' or '0')..','..seekId..','..seekNum
-  if prop(ui,'LowHealthMusicResume')==nil then ctl=state end
+  local resume=prop(ui,'LowHealthMusicResume')
+  local ctl=state..','..(resume and '1' or '0')..','..(watching and '1' or '0')..','..seekId..','..seekNum
+  if resume==nil then ctl=state end
   music(on,vol,path,ctl,watching)
  end
  local errors=0

@@ -12,6 +12,10 @@
 - `Core/BP/UI/Persistence/BP_PBZ_ModSettingsSave` 是设置存档类。新功能对旧档应提供可恢复的缺省值。不要改变既有键码含义。
 - 角色切换、过场、待机和武器代理分别管理自己的对象。执行退出路径时只恢复自身修改的标志和组件。
 
+## 武器与渲染
+
+武器外观的部件由 FWeaponReplacementPart 描述，附加显示层使用 FWeaponVisualLayer。副手握持由 BFL_PBZ_OffhandGrip 与 BP_WeaponSocketAdapter 协作，不能把武器外观当作命中逻辑。专属网格判断不预填成品资源。设置页的渲染参数与设置存档、BP_EFCharacterLighting、BPC_AdditionalRenderLayers 配套迁移；材质与角色资源由扩展提供。
+
 ## 图鉴与搜索
 
 [Core/UI/Search](../Content/Mods/PBZCharacterTemplate/Core/UI/Search) 的 DA_ArchiveFilters_Characters、Weapons、Voice 分别绑定根控件的 FindCharactersDA、FindWeaponsDA、FindVoiceDA。默认 Groups 提供来源分组和 custom 标签，Cards 为空，故未出现自定义筛选项是正常的。

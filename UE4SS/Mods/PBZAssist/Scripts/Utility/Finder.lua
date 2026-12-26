@@ -163,7 +163,6 @@ return function(a,M,dir)
   if not ok then print('[PBZPhoto] BackgroundBlur unavailable '..tostring(why)..'\\n') end
   self.dim=rect(rgb(.004,.009,.019,self.paperBlur and .21 or .42))
   -- Film65. Layer order: blur, dim, shadow, ivory keyline, actual export texture, controls.
-  self.penumbra=rect(rgb(.001,.002,.002,.16))
   self.shadow=rect(rgb(.001,.002,.002,.48))
   self.paperMat=rect(rgb(.98,.945,.863));self.proof=rect(rgb(1,1,1))
   self.counter=label();self.decision=label(1);self.mark=rect(accent)
@@ -243,12 +242,11 @@ return function(a,M,dir)
   if self.paperBlur then box(self.paperBlur,0,0,W,H) end
   box(self.dim,0,0,W,H)
   if r.readable then
-   box(self.penumbra,x-6,y-2,w+20,h+26)
    box(self.shadow,x+8,y+14,w,h)
    box(self.paperMat,x-3,y-3,w+6,h+6)
    box(self.proof,x,y,w,h)
   else
-   show(self.penumbra,false);show(self.paperMat,false);show(self.shadow,false);show(self.proof,false)
+   show(self.paperMat,false);show(self.shadow,false);show(self.proof,false)
   end
   local down=H-82
   local paused=(s.cruise and s.cruise.owns) or s.paperPause

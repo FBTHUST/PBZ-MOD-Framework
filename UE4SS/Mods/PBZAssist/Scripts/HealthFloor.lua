@@ -22,9 +22,9 @@ return function(H,Life)
         local pc=get(c,'Player')
         return ok(pc) and same(pc:K2_GetPawn(),p) and ok(get(c,'Host'))
     end
-    local function lookup(p)
+    local function lookup(p,candidates)
         local selected
-        for _,c in ipairs(FindAllOf('BP_ModUIController_C') or {}) do
+        for _,c in ipairs(candidates or FindAllOf('BP_ModUIController_C') or {}) do
             if matches(c,p) then
                 if selected then return nil end
                 selected=c
@@ -60,7 +60,7 @@ return function(H,Life)
             if k and (type(k)=='string' and k or k:ToString())=='Health' then return a end
         end
     end
-    return function()
+    return function(candidates)
         local view=H.GetGameViewportClient()
         local p=ok(view) and H.GetGameplayStatics():GetPlayerPawn(view,0)
         if not ok(p) or not p:IsLocallyControlled() or not p:IsPlayerControlled() then
@@ -72,7 +72,7 @@ return function(H,Life)
             owner,world,ui,scan,loaded,blocked,receipts=p:GetAddress(),w:GetAddress(),nil,0,false,false,0
             status=nil;pending=nil
         end
-        if scan<=0 or not matches(ui,p) then ui=lookup(p);scan=19 else scan=scan-1 end
+        if scan<=0 or not matches(ui,p) then ui=lookup(p,candidates);scan=19 else scan=scan-1 end
         if not ui then note('waiting for unique UI');return 9 end
         local requested=get(ui,'R13HealthFloorPercent')
         if get(ui,'MasterEnabled')~=true or not finite(requested) or requested<1 or requested%1~=0 then

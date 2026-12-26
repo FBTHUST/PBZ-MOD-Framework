@@ -47,10 +47,12 @@ local delay,errCount=0,0
 Life.onDrop(function() step,delay=0,0 end)
 local function tick()
     if Life.blocked() then return end
-    if step==0 then stealth();pollWeather() end
+    -- Share only a fresh discovery list inside this tick. Never cache across frames.
+    local candidates
+    if step==0 then candidates=stealth();pollWeather() end
     step=(step+1)%5
     if delay>0 then delay=delay-1;return end
-    local ok,result=pcall(update)
+    local ok,result=pcall(update,candidates)
     if not ok then
         errCount=errCount+1
         if errCount<=4 then print('[PBZAssist] error '..tostring(result)..'\n') end

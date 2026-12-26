@@ -9,6 +9,19 @@
 | [PBZAssist](../UE4SS/Mods/PBZAssist/Scripts/main.lua) | 本机辅助、工具轮盘、相机、回溯、媒体面板与天气 |
 | [PBZWeaponIdentityBridge](../UE4SS/Mods/PBZWeaponIdentityBridge/Scripts/main.lua) | 读取宿主身份，校验持有者和插槽，再提交 SetWeaponIdentitySnapshot |
 | [PBZAudioEventBridge](../UE4SS/Mods/PBZAudioEventBridge/Scripts/main.lua) | 校验明确登记的语音包，选择角色语音，处理事件及播放请求 |
+| [PBZRuntimeBridge](../UE4SS/Mods/PBZRuntimeBridge/Scripts/main.lua) | 同一游戏线程调度器管理飞刀、幻影和召唤物；默认不注册回调。 |
+
+## PBZRuntimeBridge
+
+在 [Bindings.lua](../UE4SS/Mods/PBZRuntimeBridge/Scripts/Bindings.lua) 填写自有资源的完整对象路径，再在 [Manifest.lua](../UE4SS/Mods/PBZRuntimeBridge/Scripts/Manifest.lua) 中仅将需要的功能设为 `enabled=true`。UE 端的 [RuntimeBridge](../Content/Mods/PBZCharacterTemplate/Core/BP/RuntimeBridge) 组件与脚本通过协议版本和成员名配对。不要同时运行旧版独立脚本。
+
+| 功能 ID | 宿主成员 | 扩展配置 |
+| --- | --- | --- |
+| DaggerFlight | PBZProjectileManager | projectile 的 id、da、mesh、material。自建 BP_PBZ_ProjectileRule 实例并绑定 FlightRule，ModKey 与 id 一致，TargetKey 对应原武器。 |
+| PhantomBody | PBZPhantomManager | 复用已选角色的网格和动画类，分身独立供姿。sectionMask 可选；手持代理识别沿用 projectile.mesh。 |
+| SummonVisuals | PBZSummonManager | sword 提供 id、da、mesh 和 overrides（按自有网格提供 half、center 等尺寸），hammer 提供 id、mesh。不要直接复用别的外观尺寸。 |
+
+更换世界时丢弃旧引用。组件就绪数不代表某一次外观操作已生效。无扩展时保留空表；原版类和事件路径仅用于宿主识别。
 
 ## 语音最小契约
 

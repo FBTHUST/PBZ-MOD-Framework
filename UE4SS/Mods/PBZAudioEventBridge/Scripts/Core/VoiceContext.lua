@@ -1,6 +1,8 @@
-return function(isController,valid)
-    local function activeVoice(pl)
-        local list=FindAllOf('BP_ModUIController_C')
+return function(isController,valid,discover)
+    local function activeVoice(pl,passive)
+        local list
+        if discover then list=discover(pl,passive)
+        else list=FindAllOf('BP_ModUIController_C') end
         if not list or #list>16 then return end
         local selected
         for _,c in ipairs(list) do

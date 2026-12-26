@@ -38,7 +38,24 @@ local function pump(root)
  end
  return function(menu)
   local layer=field(menu,'R14NoticeLayer')
-  if not valid(layer) or not layer:IsVisible() then return end
+  if not valid(layer) then return end
+  if not layer:IsVisible() then
+   -- CardID25. Older menus may not expose this widget. Never retain a UObject.
+   local page=field(menu,'CurrentPage')
+   if page~=0 and page~=1 and page~=2 then return end
+   local present,row=pcall(field,menu,'CardIDRow')
+   if not present or not valid(row) or not row:IsVisible() then return end
+   if field(menu,'CopyPending')==true then
+    local entry=field(menu,'FocusedEntry')
+    if not valid(entry) or not entry:IsVisible() then menu:CopyReset(); return end
+    local id=field(entry,'EntryId')
+    local key=field(menu,'CopyValue')
+    local function text(s) return type(s)=='string' and s or s:ToString() end
+    if not id or not key or text(id)~=text(key) or text(key)=='None' then menu:CopyReset(); return end
+   end
+   service(menu)
+   return
+  end
   local center=field(menu,'NoticeCenter')
   if not valid(center) then return end
   local flow=field(center,'ArticleFlow')

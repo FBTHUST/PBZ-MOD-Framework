@@ -39,17 +39,19 @@ return function(H,Life)
   local sys=StaticFindObject('/Script/Engine.Default__KismetSystemLibrary')
   if not valid(p) or not p:IsLocallyControlled() or not p:IsPlayerControlled() or not p:HasAuthority()
    or not valid(sys) or not sys:IsStandalone(p) then ui=nil;note('inactive');return end
+  local candidates
   if scan<=0 or not matches(ui,p) then
    scan=8;ui=nil
-   for _,c in ipairs(FindAllOf('BP_ModUIController_C') or {}) do
+   candidates=FindAllOf('BP_ModUIController_C') or {}
+   for _,c in ipairs(candidates) do
     if matches(c,p) then
-     if ui then ui=nil;note('ambiguous UI');return end
+     if ui then ui=nil;note('ambiguous UI');return nil,candidates end
      ui=c
     end
    end
   end
   scan=scan-1
-  if not ui or not enabled(ui) then if next(hits) then hits={} end;retry=0;note('off');return end
+  if not ui or not enabled(ui) then if next(hits) then hits={} end;retry=0;note('off');return nil,candidates end
   if retry<=0 then
    retry=8
    for _,name in ipairs(names) do
@@ -66,7 +68,7 @@ return function(H,Life)
   if count>0 then return p:GetAddress() end
  end
  return function()
-  local ok,v=pcall(refresh)
-  if ok then pawn=v else pawn=nil;ui=nil;note('unavailable: '..tostring(v)) end
+  local ok,v,candidates=pcall(refresh)
+  if ok then pawn=v;return candidates else pawn=nil;ui=nil;note('unavailable: '..tostring(v)) end
  end
 end

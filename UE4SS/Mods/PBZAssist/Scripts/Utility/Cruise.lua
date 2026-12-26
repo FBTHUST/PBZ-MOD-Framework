@@ -79,41 +79,6 @@ return function(a,M)
   local s=self.studio;local f=s and ((s.paperPause and s.paperPause.cruise) or s.cruise)
   return f and f.owns and a.same(pc,f.pc) and a.same(p,f.pawn) and a.same(p:GetWorld(),f.world)
  end
- -- One read-only preflight per session of the script. Never create, play or seek a demo here.
- local observed=false
- local function hostCheck(w)
-  if observed then return end
-  observed=true
-  local function probe(fn)
-   local ok,v=pcall(fn)
-   if ok and v~=nil then return tostring(v) end
-   return '?'
-  end
-  local sub
-  local available=probe(function()
-   local cls=StaticFindObject('/Script/Engine.ReplaySubsystem')
-   if not a.valid(cls) then return false end
-   sub=a.lib('Engine','SubsystemBlueprintLibrary'):GetGameInstanceSubsystem(w,cls)
-   return a.valid(sub)==true
-  end)
-  local wp=probe(function()
-   local level=w:GetPropertyValue('PersistentLevel')
-   local settings=level:GetPropertyValue('WorldSettings')
-   local partition=settings:GetPropertyValue('WorldPartition')
-   return a.valid(partition)
-  end)
-  local collections=probe(function()
-   local values=w:GetPropertyValue('LevelCollections')
-   return #values
-  end)
-  local function reflected(p)
-   return probe(function() return a.valid(StaticFindObject(p))==true end)
-  end
-  log('ReplayCheck subsystem='..available..' recording='..probe(function()return sub:IsRecording()end)..
-   ' playing='..probe(function()return sub:IsPlaying()end)..' collections='..collections..' partition='..wp..
-   ' startFn='..reflected('/Script/Engine.ReplaySubsystem:StartRecordingReplay')..
-   ' seekFn='..reflected('/Script/Engine.DemoNetDriver:GotoTimeInSeconds'))
- end
  function C.resume(s)
   local l=s.cruise
   if not l or not l.owns then return false end
@@ -169,7 +134,6 @@ return function(a,M)
   s.play=nil;s.queue=nil;s.pop=nil;s.drag=nil;s.nextFrame=0
   if s.onlyPause then log('review paused=true');return true end
   log('mode=2 paused=false')
-  pcall(hostCheck,w)
   return true
  end
  function C.home(s)
