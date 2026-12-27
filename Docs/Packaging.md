@@ -2,6 +2,11 @@
 
 配置在 [Config/DefaultGame.ini](../Config/DefaultGame.ini) 的 ProjectCustomBuilds。它是 UE 自带的自定义构建项，不要求额外安装打包插件或独立工具。
 
+## 先选择入口
+
+- 只需版本化归档：用下方工程自带项。需要材质兼容和内联 Shader 检查时，另看 [PBZPackager](../Plugins/PBZPackager/README.md)，两者不是同一个入口。
+- 本工程开启全量 Cook。打包前禁用 [AkashaEffects](../Plugins/AkashaEffects/README.md) 和 [HuaShira](../Plugins/HuaShira/README.md)，检查运行资产没有指向参考包的硬依赖。清单或容器中若出现这两个插件的内容，停止交付，不能用占位资源覆盖原游戏。
+
 ## 如何使用
 
 1. 使用 UE 5.7 打开 [PBZFramework.uproject](../PBZFramework.uproject)。在项目设置的 Packaging → Custom Builds 核对 **PBZ 版本化打包**。这是 Windows 专用项。

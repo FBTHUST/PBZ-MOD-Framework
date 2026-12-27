@@ -48,4 +48,4 @@
 
 不给这些输入就不能期待对应专属视觉效果。不要把某张卡的外观回填为公共默认值。
 
-天气读取流程：宿主本机 Pawn → [Weather.lua](../UE4SS/Mods/PBZAssist/Scripts/Utility/Weather.lua) → 同主 BP_PBZWeatherSource → BPF_ModKit.TryReadPBZCharacterWeather。扩展也可以自己提供该组件并负责 Initialized、Raining、Wet、Snow。桥接不抢占已有组件，丢失来源时只撤销自己写入的有效状态。天气插件资源不随项目分发。
+天气读取流程：宿主本机 Pawn → [Weather.lua](../UE4SS/Mods/PBZAssist/Scripts/Utility/Weather.lua) → 同主 BP_PBZWeatherSource → BPF_ModKit.TryReadPBZCharacterWeather。扩展也可以自己提供该组件并负责 Initialized、Raining、Wet、Snow。桥接不抢占已有组件，丢失来源时只撤销自己写入的有效状态。[天气交接入口](../Plugins/AkashaEffects/README.md)列出了对应类、诊断函数和材质参数。仓库内的 AkashaEffects 只供编辑器编译参考，不是运行时天气源。

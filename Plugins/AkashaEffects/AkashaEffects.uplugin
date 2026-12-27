@@ -1,0 +1,10 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "PBZ-CompileReference",
+  "FriendlyName": "PBZ Original Weather Compile Reference",
+  "Description": "Declaration only for original-game /AkashaEffects/ weather class. NEVER ship placeholder package.",
+  "Category": "Modding|Compile Reference",
+  "CanContainContent": true,
+  "EnabledByDefault": false
+}

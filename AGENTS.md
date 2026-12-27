@@ -11,6 +11,7 @@
 | 语音 / 选曲 | [语音契约](Docs/Runtime.md)；BP_PBZ_VoiceProfile、[注册表](UE4SS/Mods/PBZAudioEventBridge/Scripts/Core/VoiceRegistry.lua) | 空索引不挂钩；登记、播放申请、回执、听感分别验证 |
 | 管理器 / 公告 | [框架结构](Docs/Architecture.md)；BP_ModUIController、WBP_ModManagerRoot、WBP_ModNoticeCenter | 六页、模态返回、确认、关闭重开和独立存档 |
 | 工具 / 相机 | [运行时](Docs/Runtime.md)；[工具入口](UE4SS/Mods/PBZAssist/Scripts/main.lua) | 只处理本机玩家；换图、演出、失败与取消都释放自有状态 |
+| 天气与参考插件 | [天气交接](Plugins/AkashaEffects/README.md)、[骨架](Plugins/HuaShira/README.md) | 天气源与代理同主，丢源撤销自己的有效标记；参考包不进入游戏容器 |
 | 打包 | [版本化打包](Docs/Packaging.md)；[DefaultGame.ini](Config/DefaultGame.ini) | 核对实际设置、输出目录与包头，不凭菜单名判定成功 |
 
 ## 本版接手要点
@@ -29,6 +30,10 @@
 3. 通过 UE 原生接口修改蓝图，禁止二进制替换。只保存目标包。编译后重新加载，核对默认值、硬软引用、函数引脚及动态路径。不要用空资产冒充依赖。
 4. 在隔离位置做同输入基线与回归，不改生产存档。先测无扩展，再测一个自有扩展及移除。按 [验证说明](Docs/Validation.md) 分开报告冷载、运行、Cook、部署、实机。完成关键问题后同步更新本文件与对应功能页。
 5. 文件按白名单纳入。不要提交本地审查目录、生成缓存、绝对路径、密钥、用户配置、音视频、专属资源、二进制工具或测试回执。不要执行强制添加。
+
+## 插件维护
+
+插件默认关闭。迁入网格时，用 UE 原生接口清理导入记录及工程外测试材质，冷载核对骨架、材质槽和包依赖；不要二进制改包。参考插件 11 个资产已冷载，不能据此判定实机天气或材质表现。只纳入 [PBZPackager](Plugins/PBZPackager/README.md) 当前菜单调用链和配对配置，不带个人路径的旧脚本、DLL 和缓存；脚本检查不代表编译或 Cook 成功。
 
 ## 本次脱敏形成的约束
 
