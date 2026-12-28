@@ -48,3 +48,7 @@ Disable both reference plugins before packaging and inspect the container list f
 The [PBZ mod package](https://github.com/FBTHUST/PBZ-ModCenter) combines character switching, weapon skins, voice packs and photo mode. Find the playable package on [ModBox](https://www.wclbox.com/games/212/modSearchItem/1328087), [PlayerPower](https://www.wanjiadongli.com/mods/358857) or [Nexus Mods](https://www.nexusmods.com/phantombladezero/mods/2100).
 
 [Report an issue](https://github.com/FBTHUST/PBZ-MOD-Framework/issues/new) with versions, a minimal reproduction and sanitized logs. If you build an extension, we'd also like to hear which interfaces you used and what compatibility problems you encountered. See [Contributing](CONTRIBUTING.md) for examples.
+
+## License
+
+[Listed framework source files](THIRD_PARTY_NOTICES.md) are licensed under [MPL 2.0](LICENSE). You may charge for distribution. When distributing a modified version, make the corresponding covered source available to recipients under the MPL. Independent extensions containing no covered code may remain proprietary. This grant excludes Blueprints, game assets and third-party content.

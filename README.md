@@ -48,3 +48,7 @@
 [PBZ 整包](https://github.com/FBTHUST/PBZ-ModCenter)展示了角色切换、武器外观、语音搭配与拍照模式如何组合使用。整包下载渠道：[新手盒子](https://www.wclbox.com/games/212/modSearchItem/1328087) · [玩家动力](https://www.wanjiadongli.com/mods/358857) · [Nexus Mods](https://www.nexusmods.com/phantombladezero/mods/2100)。
 
 [报告问题](https://github.com/FBTHUST/PBZ-MOD-Framework/issues/new)时请附版本、最小复现步骤和脱敏日志。如果你用框架制作了扩展，欢迎分享公开链接、用到的接口和兼容性反馈。维护约定见 [AGENTS.md](AGENTS.md)。
+
+## 许可证
+
+[清单中的自有源码](THIRD_PARTY_NOTICES.md)采用 [MPL 2.0](LICENSE)。可收费分发；分发修改版时须按 MPL 向接收者提供受许可部分的对应源码。独立且不含受许可代码的扩展可以闭源。蓝图、游戏资产和第三方内容不在本次授权范围内。

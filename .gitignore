@@ -262,6 +262,8 @@
 !/Docs/Validation.md
 !/PBZFramework.uproject
 !/README.md
+!/LICENSE
+!/THIRD_PARTY_NOTICES.md
 !/README.en.md
 !/CONTRIBUTING.md
 !/UE4SS/Mods/PBZAssist/Scripts/HealthFloor.lua
