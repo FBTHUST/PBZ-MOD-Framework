@@ -262,6 +262,8 @@
 !/Docs/Validation.md
 !/PBZFramework.uproject
 !/README.md
+!/README.en.md
+!/CONTRIBUTING.md
 !/UE4SS/Mods/PBZAssist/Scripts/HealthFloor.lua
 !/UE4SS/Mods/PBZAssist/Scripts/MediaPanel.lua
 !/UE4SS/Mods/PBZAssist/Scripts/NoticeCopy.lua
